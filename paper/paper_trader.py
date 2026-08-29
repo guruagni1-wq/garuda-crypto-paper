@@ -6,13 +6,10 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
-from strategy.indicators import add_indicators
-from strategy.ut_bot import calculate_ut_bot
-from strategy.signals import build_garuda_signals
 
 # ============================================================
-# GARUDA CRYPTO v1.0
-# STEP 86 - PAPER TRADING ENGINE
+# GARUDA CRYPTO
+# EMA 21 ONLY - PAPER TRADING ENGINE
 # ============================================================
 
 SYMBOL = "XRPUSDT"
@@ -21,19 +18,12 @@ LIMIT = 300
 
 BINANCE_URL = "https://api.binance.com/api/v3/klines"
 
-MINIMUM_SCORE = 5
-
-ATR_LENGTH = 10
-UT_MULTIPLIER = 1.5
-
-ATR_STOP_MULTIPLIER = 2.5
-REWARD_RISK = 2.5
+EMA_LENGTH = 21
+REWARD_RISK = 3.0
 
 PAPER_CAPITAL = 1000.0
 
-DATA_DIR = Path("data")
 PAPER_DIR = Path("paper")
-
 TRADE_LOG = PAPER_DIR / "paper_trades.csv"
 
 POLL_SECONDS = 60
@@ -44,10 +34,10 @@ POLL_SECONDS = 60
 # ============================================================
 
 print()
-print("GARUDA CRYPTO v1.0")
-print("==================")
-print("STEP 86 - PAPER TRADING ENGINE")
-print("==================")
+print("GARUDA CRYPTO")
+print("=============")
+print("EMA 21 ONLY - PAPER TRADING ENGINE")
+print("==================================")
 print()
 
 print("MODE")
@@ -61,18 +51,10 @@ print("CONFIGURATION")
 print("-------------")
 print(f"Symbol              : {SYMBOL}")
 print(f"Interval            : {INTERVAL}")
-print(f"Minimum score       : {MINIMUM_SCORE}")
-print(f"UT ATR length       : {ATR_LENGTH}")
-print(f"UT multiplier       : {UT_MULTIPLIER}")
-print(f"ATR stop multiplier : {ATR_STOP_MULTIPLIER}")
-print(f"Reward / Risk       : {REWARD_RISK}")
+print(f"Indicator            : EMA {EMA_LENGTH} ONLY")
+print(f"Reward / Risk       : 1:{REWARD_RISK:.0f}")
 print(f"Paper capital       : ${PAPER_CAPITAL:.2f}")
 print()
-
-
-# ============================================================
-# DIRECTORY
-# ============================================================
 
 PAPER_DIR.mkdir(
     parents=True,
@@ -141,7 +123,6 @@ def download_market_data():
     ]
 
     for column in numeric_columns:
-
         df[column] = pd.to_numeric(
             df[column],
             errors="coerce"
@@ -161,27 +142,24 @@ def download_market_data():
 
 
 # ============================================================
-# EMA 21 ONLY
+# EMA 21
 # ============================================================
 
-def prepare_signals(df):
+def prepare_ema(df):
 
     df = df.copy()
 
-    df = add_indicators(df)
-
-    df = calculate_ut_bot(
-        df,
-        atr_length=ATR_LENGTH,
-        multiplier=UT_MULTIPLIER
-    )
-
-    df = build_garuda_signals(
-        df,
-        minimum_score=MINIMUM_SCORE
+    df["ema21"] = (
+        df["close"]
+        .ewm(
+            span=EMA_LENGTH,
+            adjust=False
+        )
+        .mean()
     )
 
     return df
+
 
 # ============================================================
 # PAPER POSITION
@@ -256,24 +234,15 @@ def check_position_exit(
     high = float(candle["high"])
     low = float(candle["low"])
 
-    # --------------------------------------------------------
-    # LONG
-    # --------------------------------------------------------
-
     if position.side == "LONG":
 
-        stop_hit = (
-            low <= position.stop
-        )
+        stop_hit = low <= position.stop
+        target_hit = high >= position.target
 
-        target_hit = (
-            high >= position.target
-        )
-
-        # Conservative rule when both occur
-        # inside the same candle.
+        # Conservative same-candle rule:
+        # if both stop and target are touched,
+        # treat it as a loss.
         if stop_hit and target_hit:
-
             return (
                 position.stop,
                 "LOSS",
@@ -281,7 +250,6 @@ def check_position_exit(
             )
 
         if stop_hit:
-
             return (
                 position.stop,
                 "LOSS",
@@ -289,29 +257,18 @@ def check_position_exit(
             )
 
         if target_hit:
-
             return (
                 position.target,
                 "WIN",
                 REWARD_RISK
             )
 
-    # --------------------------------------------------------
-    # SHORT
-    # --------------------------------------------------------
+    elif position.side == "SHORT":
 
-    if position.side == "SHORT":
-
-        stop_hit = (
-            high >= position.stop
-        )
-
-        target_hit = (
-            low <= position.target
-        )
+        stop_hit = high >= position.stop
+        target_hit = low <= position.target
 
         if stop_hit and target_hit:
-
             return (
                 position.stop,
                 "LOSS",
@@ -319,7 +276,6 @@ def check_position_exit(
             )
 
         if stop_hit:
-
             return (
                 position.stop,
                 "LOSS",
@@ -327,7 +283,6 @@ def check_position_exit(
             )
 
         if target_hit:
-
             return (
                 position.target,
                 "WIN",
@@ -350,22 +305,16 @@ def create_position(
         candle["close"]
     )
 
-    atr = float(
-        candle["atr"]
-    )
-
-    if pd.isna(atr) or atr <= 0:
-
-        return None
-
-    risk = (
-        atr
-        * ATR_STOP_MULTIPLIER
-    )
-
     if side == "LONG":
 
-        stop = entry - risk
+        stop = float(
+            candle["low"]
+        )
+
+        risk = entry - stop
+
+        if risk <= 0:
+            return None
 
         target = (
             entry
@@ -374,7 +323,14 @@ def create_position(
 
     else:
 
-        stop = entry + risk
+        stop = float(
+            candle["high"]
+        )
+
+        risk = stop - entry
+
+        if risk <= 0:
+            return None
 
         target = (
             entry
@@ -388,6 +344,49 @@ def create_position(
         target=target,
         entry_time=candle["close_time"]
     )
+
+
+# ============================================================
+# EMA 21 SIGNAL
+# ============================================================
+
+def get_signal(previous_candle, candle):
+
+    previous_close = float(
+        previous_candle["close"]
+    )
+
+    previous_ema = float(
+        previous_candle["ema21"]
+    )
+
+    close = float(
+        candle["close"]
+    )
+
+    ema = float(
+        candle["ema21"]
+    )
+
+    # LONG:
+    # Previous candle closed at/below EMA21
+    # Current candle closed above EMA21.
+    if (
+        previous_close <= previous_ema
+        and close > ema
+    ):
+        return "LONG"
+
+    # SHORT:
+    # Previous candle closed at/above EMA21
+    # Current candle closed below EMA21.
+    if (
+        previous_close >= previous_ema
+        and close < ema
+    ):
+        return "SHORT"
+
+    return None
 
 
 # ============================================================
@@ -405,7 +404,7 @@ def main():
     wins = 0
     losses = 0
 
-    print("Starting paper-trading monitor...")
+    print("Starting EMA 21 paper-trading monitor...")
     print()
     print("Press CTRL+C to stop.")
     print()
@@ -416,14 +415,9 @@ def main():
 
             df = download_market_data()
 
-            df = prepare_signals(df)
+            df = prepare_ema(df)
 
-            # Use the latest CLOSED candle.
-            #
-            # The final Binance kline can still be forming,
-            # so we deliberately use the previous candle.
-
-            if len(df) < 3:
+            if len(df) < EMA_LENGTH + 3:
 
                 print(
                     "Not enough candles."
@@ -435,15 +429,19 @@ def main():
 
                 continue
 
+            # Latest CLOSED candle.
             candle = df.iloc[-2]
+
+            # Candle immediately before it.
+            previous_candle = df.iloc[-3]
 
             candle_time = (
                 candle["close_time"]
             )
 
-            # ------------------------------------------------
-            # Avoid processing the same candle repeatedly.
-            # ------------------------------------------------
+            # ==================================================
+            # DUPLICATE-CANDLE PROTECTION
+            # ==================================================
 
             if (
                 last_processed_candle
@@ -458,30 +456,29 @@ def main():
 
             last_processed_candle = candle_time
 
-            # ------------------------------------------------
-            # Current market information.
-            # ------------------------------------------------
-
             close = float(
                 candle["close"]
             )
 
-            print(
-                f"[{candle_time}] "
-                f"Close={close:.2f}"
+            ema21 = float(
+                candle["ema21"]
             )
 
-            # ------------------------------------------------
-            # Existing position.
-            # ------------------------------------------------
+            print(
+                f"[{candle_time}] "
+                f"Close={close:.6f} "
+                f"EMA21={ema21:.6f}"
+            )
+
+            # ==================================================
+            # EXISTING POSITION
+            # ==================================================
 
             if position is not None:
 
-                exit_result = (
-                    check_position_exit(
-                        position,
-                        candle
-                    )
+                exit_result = check_position_exit(
+                    position,
+                    candle
                 )
 
                 if exit_result is not None:
@@ -493,15 +490,11 @@ def main():
                     ) = exit_result
 
                     total_trades += 1
-
                     total_r += r_multiple
 
                     if result == "WIN":
-
                         wins += 1
-
                     else:
-
                         losses += 1
 
                     save_trade(
@@ -513,133 +506,110 @@ def main():
                     )
 
                     print()
+                    print("PAPER TRADE CLOSED")
                     print(
-                        "PAPER TRADE CLOSED"
+                        f"Side      : {position.side}"
                     )
                     print(
-                        f"Side      : "
-                        f"{position.side}"
+                        f"Entry     : {position.entry:.6f}"
                     )
                     print(
-                        f"Entry     : "
-                        f"{position.entry:.2f}"
+                        f"Exit      : {exit_price:.6f}"
                     )
                     print(
-                        f"Exit      : "
-                        f"{exit_price:.2f}"
+                        f"Result    : {result}"
                     )
                     print(
-                        f"Result    : "
-                        f"{result}"
+                        f"R         : {r_multiple:+.2f}R"
                     )
                     print(
-                        f"R         : "
-                        f"{r_multiple:+.2f}R"
+                        f"Total R   : {total_r:+.2f}R"
                     )
                     print(
-                        f"Total R   : "
-                        f"{total_r:+.2f}R"
-                    )
-                    print(
-                        f"W/L       : "
-                        f"{wins}/{losses}"
+                        f"W/L       : {wins}/{losses}"
                     )
                     print()
 
+                    # IMPORTANT:
+                    # Position is now closed.
+                    # A new position can only be considered
+                    # on a future completed candle.
                     position = None
 
                 else:
 
                     print(
-                        f"Position   : "
-                        f"{position.side}"
+                        f"Position  : {position.side}"
                     )
 
                     print(
-                        f"Entry      : "
-                        f"{position.entry:.2f}"
+                        f"Entry     : "
+                        f"{position.entry:.6f}"
                     )
 
                     print(
-                        f"Stop       : "
-                        f"{position.stop:.2f}"
+                        f"Stop      : "
+                        f"{position.stop:.6f}"
                     )
 
                     print(
-                        f"Target     : "
-                        f"{position.target:.2f}"
+                        f"Target    : "
+                        f"{position.target:.6f}"
                     )
 
                     print()
 
-            # ------------------------------------------------
-            # New signal.
-            #
-            # Only enter when no position exists.
-            # ------------------------------------------------
+            # ==================================================
+            # NEW SIGNAL
+            # ==================================================
 
+            # Only one position at a time.
             if position is None:
 
-                long_signal = bool(
-                    candle["garuda_long"]
+                signal = get_signal(
+                    previous_candle,
+                    candle
                 )
 
-                short_signal = bool(
-                    candle["garuda_short"]
-                )
-
-                if long_signal:
+                if signal is not None:
 
                     position = create_position(
-                        "LONG",
+                        signal,
                         candle
                     )
 
                     if position is not None:
 
                         print()
-                        print(
-                            "PAPER LONG SIGNAL"
-                        )
+
+                        if signal == "LONG":
+                            print(
+                                "PAPER LONG SIGNAL"
+                            )
+                        else:
+                            print(
+                                "PAPER SHORT SIGNAL"
+                            )
+
                         print(
                             f"Entry  : "
-                            f"{position.entry:.2f}"
+                            f"{position.entry:.6f}"
                         )
+
                         print(
                             f"Stop   : "
-                            f"{position.stop:.2f}"
+                            f"{position.stop:.6f}"
                         )
+
                         print(
                             f"Target : "
-                            f"{position.target:.2f}"
+                            f"{position.target:.6f}"
                         )
-                        print()
 
-                elif short_signal:
+                        print(
+                            "Risk/Reward : 1:3"
+                        )
 
-                    position = create_position(
-                        "SHORT",
-                        candle
-                    )
-
-                    if position is not None:
-
-                        print()
-                        print(
-                            "PAPER SHORT SIGNAL"
-                        )
-                        print(
-                            f"Entry  : "
-                            f"{position.entry:.2f}"
-                        )
-                        print(
-                            f"Stop   : "
-                            f"{position.stop:.2f}"
-                        )
-                        print(
-                            f"Target : "
-                            f"{position.target:.2f}"
-                        )
                         print()
 
         except KeyboardInterrupt:
@@ -651,17 +621,14 @@ def main():
             print(
                 "No real order was placed."
             )
+
             break
 
         except Exception as exc:
 
             print()
-            print(
-                "ERROR:"
-            )
-            print(
-                str(exc)
-            )
+            print("ERROR:")
+            print(str(exc))
             print()
 
         time.sleep(
