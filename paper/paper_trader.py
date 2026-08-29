@@ -6,7 +6,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
-
+from strategy.indicators import add_indicators
 from strategy.ut_bot import calculate_ut_bot
 from strategy.signals import build_garuda_signals
 
@@ -15,7 +15,7 @@ from strategy.signals import build_garuda_signals
 # STEP 86 - PAPER TRADING ENGINE
 # ============================================================
 
-SYMBOL = "BTCUSDT"
+SYMBOL = "XRPUSDT"
 INTERVAL = "15m"
 LIMIT = 300
 
@@ -161,66 +161,14 @@ def download_market_data():
 
 
 # ============================================================
-# INDICATORS + GARUDA SIGNALS
+# EMA 21 ONLY
 # ============================================================
 
 def prepare_signals(df):
 
     df = df.copy()
 
-    # --------------------------------------------------------
-    # EMA 200
-    # --------------------------------------------------------
-
-    df["ema_200"] = (
-        df["close"]
-        .ewm(
-            span=200,
-            adjust=False
-        )
-        .mean()
-    )
-
-    # --------------------------------------------------------
-    # ATR 14
-    # --------------------------------------------------------
-
-    true_range = pd.concat(
-        [
-            df["high"] - df["low"],
-
-            (
-                df["high"]
-                - df["close"].shift(1)
-            ).abs(),
-
-            (
-                df["low"]
-                - df["close"].shift(1)
-            ).abs(),
-        ],
-        axis=1
-    ).max(axis=1)
-
-    df["atr"] = (
-        true_range
-        .rolling(14)
-        .mean()
-    )
-
-    # --------------------------------------------------------
-    # Volume average
-    # --------------------------------------------------------
-
-    df["volume_average"] = (
-        df["volume"]
-        .rolling(20)
-        .mean()
-    )
-
-    # --------------------------------------------------------
-    # UT BOT
-    # --------------------------------------------------------
+    df = add_indicators(df)
 
     df = calculate_ut_bot(
         df,
@@ -228,17 +176,12 @@ def prepare_signals(df):
         multiplier=UT_MULTIPLIER
     )
 
-    # --------------------------------------------------------
-    # GARUDA
-    # --------------------------------------------------------
-
     df = build_garuda_signals(
         df,
         minimum_score=MINIMUM_SCORE
     )
 
     return df
-
 
 # ============================================================
 # PAPER POSITION
